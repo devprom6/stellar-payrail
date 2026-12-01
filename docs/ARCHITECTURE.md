@@ -1,4 +1,4 @@
-# PayRail — Technical Architecture & SCF Review Guide
+# PayRail — Technical Architecture Guide
 
 ## 1. Soroban Contract Design (`payrail-escrow`)
 
@@ -25,7 +25,7 @@
 
 ---
 
-## 3. Target Mainnet KPIs (SCF Build Award)
+## 3. Target Mainnet KPIs
 
 - **Settlement Cost:** <$0.01 per payroll disbursement vs. $25–$45 traditional SWIFT wire fees.
 - **Settlement Latency:** ~5 seconds ledger finality for stablecoin streaming and path-payment conversion.

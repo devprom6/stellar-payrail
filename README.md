@@ -43,7 +43,7 @@ stellar-payrail/
 │   ├── build-contracts.sh    # Optimized Soroban WASM build
 │   └── deploy-testnet.sh     # One-command Stellar Testnet deploy & initialize
 └── docs/
-    └── SCF_ARCHITECTURE.md   # Deep-dive for SCF technical reviewers
+    └── ARCHITECTURE.md       # Technical architecture, invariants & security model
 ```
 
 ---
@@ -105,7 +105,7 @@ const tx = await client.buildCreateStreamTx({
 
 ---
 
-## SCF Build Award Roadmap
+## Roadmap
 
 | Milestone | Scope | Verification Deliverables |
 |---|---|---|
@@ -113,4 +113,4 @@ const tx = await client.buildCreateStreamTx({
 | **M2 — Security Audit & SEP-24 Pilots** | External Soroban audit, SEP-10 WebAuth + live SEP-24 anchor off-ramp flows, passkey smart-wallet support | Audit report, 2 live regional anchor integrations |
 | **M3 — Mainnet Launch & B2B Onboarding** | Mainnet deployment, treasury multi-sig support, CSV/API payroll automation | Mainnet contract, active B2B cohorts, monthly on-chain payroll volume KPIs |
 
-See [docs/SCF_ARCHITECTURE.md](docs/SCF_ARCHITECTURE.md) for contract invariants, TTL management, and security design.
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for contract invariants, TTL management, and security design.
