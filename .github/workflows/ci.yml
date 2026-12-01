@@ -19,6 +19,8 @@ jobs:
       - name: Run Soroban unit tests
         run: cargo test --workspace
       - name: Build release WASM
+        env:
+          SOROBAN_SDK_BUILD_SYSTEM_SUPPORTS_SPEC_SHAKING_V2: "1"
         run: cargo build --manifest-path contracts/payrail-escrow/Cargo.toml --target wasm32v1-none --release
 
   sdk-and-web:
@@ -27,6 +29,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
+        with:
+          version: "12.23.0"
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
