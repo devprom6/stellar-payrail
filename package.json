@@ -1,0 +1,16 @@
+{
+  "name": "stellar-payrail",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Programmable Cross-Border Payroll & Milestone Escrow on Stellar & Soroban",
+  "scripts": {
+    "build:contracts": "bash scripts/build-contracts.sh",
+    "test:contracts": "cargo test --workspace",
+    "build:sdk": "pnpm --filter @payrail/sdk build",
+    "test:sdk": "pnpm --filter @payrail/sdk test",
+    "build:web": "pnpm --filter @payrail/web build",
+    "dev:web": "pnpm --filter @payrail/web dev",
+    "test": "cargo test --workspace && pnpm --filter @payrail/sdk test",
+    "build": "pnpm run build:contracts && pnpm run build:sdk && pnpm run build:web"
+  }
+}
