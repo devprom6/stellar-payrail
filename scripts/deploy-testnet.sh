@@ -9,7 +9,7 @@ FEE_BPS="${PAYRAIL_FEE_BPS:-50}"
 
 echo "1. Ensuring Testnet identity '$IDENTITY' exists..."
 if ! stellar keys address "$IDENTITY" >/dev/null 2>&1; then
-  stellar keys generate --global "$IDENTITY" --network testnet --fund
+  stellar keys generate "$IDENTITY" --network testnet --fund
 else
   stellar keys fund "$IDENTITY" --network testnet || true
 fi

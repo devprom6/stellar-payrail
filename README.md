@@ -6,6 +6,19 @@ Built exclusively for the Stellar ecosystem using **Soroban smart contracts (Rus
 
 ---
 
+## Live Stellar Testnet Deployment
+
+| Item | Value |
+|---|---|
+| **Network** | Stellar Testnet (`Test SDF Network ; September 2015`) |
+| **Contract ID** | `CCBW65LH6QB6N5ORT2WSMQZ2XUU7ZFGUJTPRYIJLB77UBZCKABRMUCPI` |
+| **WASM Hash** | `f9e4e118a1ce6e635dd9e3b640a97e50890d21707967a75f34f50ed9122fbe67` |
+| **Protocol Fee** | `50 bps` (0.50%) |
+| **Stellar Expert** | [View Contract on Stellar Expert](https://stellar.expert/explorer/testnet/contract/CCBW65LH6QB6N5ORT2WSMQZ2XUU7ZFGUJTPRYIJLB77UBZCKABRMUCPI) |
+| **Stellar Lab** | [Inspect in Stellar Lab](https://lab.stellar.org/r/testnet/contract/CCBW65LH6QB6N5ORT2WSMQZ2XUU7ZFGUJTPRYIJLB77UBZCKABRMUCPI) |
+
+---
+
 ## Why Stellar + Soroban?
 
 Traditional cross-border contractor payroll loses **3–7%** to correspondent banking fees and takes **2–5 business days** to settle. PayRail combines:
