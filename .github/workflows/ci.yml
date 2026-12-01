@@ -1,0 +1,41 @@
+name: PayRail CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  contracts:
+    name: Soroban Contract Tests & Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32v1-none
+      - uses: Swatinem/rust-cache@v2
+      - name: Run Soroban unit tests
+        run: cargo test --workspace
+      - name: Build release WASM
+        run: cargo build --manifest-path contracts/payrail-escrow/Cargo.toml --target wasm32v1-none --release
+
+  sdk-and-web:
+    name: TypeScript SDK & Web Dashboard
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "pnpm"
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile --config.dangerously-allow-all-builds=true
+      - name: Run @payrail/sdk unit tests
+        run: pnpm --filter @payrail/sdk test
+      - name: Build @payrail/sdk
+        run: pnpm --filter @payrail/sdk build
+      - name: Build @payrail/web
+        run: pnpm --filter @payrail/web build
