@@ -41,6 +41,9 @@ describe("PathPaymentEngine & SEP-1 helpers", () => {
     const parsed = Operation.fromXDRObject(op);
     expect(parsed.type).toBe("pathPaymentStrictSend");
     expect(CORRIDOR_PRESETS.length).toBeGreaterThanOrEqual(5);
+
+    const xlmCorridor = CORRIDOR_PRESETS.find((c) => c.id === "usdc-xlm");
+    expect(xlmCorridor?.testnetAsset?.code).toBe("XLM");
   });
 
   it("parses SEP-1 stellar.toml endpoints", () => {

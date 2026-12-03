@@ -1,4 +1,13 @@
-import { Asset, Horizon, Operation, xdr } from "@stellar/stellar-sdk";
+import {
+  Asset,
+  BASE_FEE,
+  Horizon,
+  Networks,
+  Operation,
+  Transaction,
+  TransactionBuilder,
+  xdr,
+} from "@stellar/stellar-sdk";
 import type {
   AssetDescriptor,
   CorridorPreset,
@@ -9,6 +18,21 @@ import type {
 const DEFAULT_HORIZON_URLS: Record<NetworkPreset, string> = {
   testnet: "https://horizon-testnet.stellar.org",
   mainnet: "https://horizon.stellar.org",
+};
+
+const DEFAULT_PASSPHRASES: Record<NetworkPreset, string> = {
+  testnet: Networks.TESTNET,
+  mainnet: Networks.PUBLIC,
+};
+
+export const TESTNET_USDC_ASSET: AssetDescriptor = {
+  code: "USDC",
+  issuer: "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5",
+};
+
+export const MAINNET_USDC_ASSET: AssetDescriptor = {
+  code: "USDC",
+  issuer: "GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN",
 };
 
 export const CORRIDOR_PRESETS: CorridorPreset[] = [
@@ -22,6 +46,10 @@ export const CORRIDOR_PRESETS: CorridorPreset[] = [
     anchorDomain: "circle.com",
     indicativeRate: 0.924,
     settlementTime: "~5 sec",
+    mainnetAsset: {
+      code: "EURC",
+      issuer: "GDHU6WRG4IEQXM5NZ4BMPKOXHW76MZM4Y2IEMFDVXBSDP6SJY4ITNPP2",
+    },
   },
   {
     id: "usdc-ngnc",
@@ -44,6 +72,10 @@ export const CORRIDOR_PRESETS: CorridorPreset[] = [
     anchorDomain: "ntokens.com",
     indicativeRate: 5.78,
     settlementTime: "~5 sec",
+    mainnetAsset: {
+      code: "BRL",
+      issuer: "GDVKY2GU2DRXWTBEYJJWSFXIGBZV6AZNBVVSUHEPZI54LIS6BA7DVVSP",
+    },
   },
   {
     id: "usdc-ars",
@@ -55,6 +87,10 @@ export const CORRIDOR_PRESETS: CorridorPreset[] = [
     anchorDomain: "vibrant.app",
     indicativeRate: 1015.0,
     settlementTime: "~5 sec",
+    mainnetAsset: {
+      code: "ARS",
+      issuer: "GCYE7C77Z5PO63OG7E5475S3N23C3W6V2V33Z7K477E3S4W5X6Y7Z8AB",
+    },
   },
   {
     id: "usdc-php",
@@ -77,6 +113,8 @@ export const CORRIDOR_PRESETS: CorridorPreset[] = [
     anchorDomain: "stellar.org",
     indicativeRate: 2.35,
     settlementTime: "~5 sec",
+    testnetAsset: { code: "XLM" },
+    mainnetAsset: { code: "XLM" },
   },
 ];
 
@@ -103,13 +141,22 @@ export function fromHorizonAsset(record: {
 
 export class PathPaymentEngine {
   public readonly server: Horizon.Server;
+  public readonly networkPassphrase: string;
 
-  constructor(networkOrUrl: NetworkPreset | string = "testnet") {
+  constructor(
+    networkOrUrl: NetworkPreset | string = "testnet",
+    networkPassphrase?: string
+  ) {
     const url =
       networkOrUrl === "testnet" || networkOrUrl === "mainnet"
         ? DEFAULT_HORIZON_URLS[networkOrUrl]
         : networkOrUrl;
     this.server = new Horizon.Server(url);
+    this.networkPassphrase =
+      networkPassphrase ??
+      (networkOrUrl === "mainnet"
+        ? DEFAULT_PASSPHRASES.mainnet
+        : DEFAULT_PASSPHRASES.testnet);
   }
 
   public async findStrictSendPaths(
@@ -164,6 +211,24 @@ export class PathPaymentEngine {
     });
   }
 
+  /** Check whether an account holds a trustline for a given asset (XLM always true). */
+  public async checkTrustline(
+    accountId: string,
+    asset: AssetDescriptor
+  ): Promise<boolean> {
+    if (!asset.issuer || asset.code.toUpperCase() === "XLM") {
+      return true;
+    }
+    const account = await this.server.loadAccount(accountId);
+    return account.balances.some(
+      (b) =>
+        b.asset_type !== "native" &&
+        "asset_code" in b &&
+        b.asset_code === asset.code &&
+        b.asset_issuer === asset.issuer
+    );
+  }
+
   /**
    * Build a Stellar PathPaymentStrictSend operation with slippage protection.
    */
@@ -188,5 +253,55 @@ export class PathPaymentEngine {
       destMin,
       path: (params.path ?? []).map(toStellarAsset),
     });
+  }
+
+  /**
+   * Build a signable Horizon transaction for a path payment (optionally adding a changeTrust op).
+   */
+  public async buildPathPaymentTx(params: {
+    sourceAccount: string;
+    sourceAsset: AssetDescriptor;
+    sendAmount: string;
+    destination: string;
+    destinationAsset: AssetDescriptor;
+    expectedDestAmount: string;
+    slippageBps?: number;
+    path?: AssetDescriptor[];
+    includeTrustlineIfMissing?: boolean;
+  }): Promise<Transaction> {
+    const account = await this.server.loadAccount(params.sourceAccount);
+    const builder = new TransactionBuilder(account, {
+      fee: BASE_FEE,
+      networkPassphrase: this.networkPassphrase,
+    });
+
+    if (
+      params.includeTrustlineIfMissing &&
+      params.destination === params.sourceAccount &&
+      params.destinationAsset.issuer &&
+      params.destinationAsset.code.toUpperCase() !== "XLM"
+    ) {
+      const hasTrustline = await this.checkTrustline(
+        params.sourceAccount,
+        params.destinationAsset
+      );
+      if (!hasTrustline) {
+        builder.addOperation(
+          Operation.changeTrust({
+            asset: toStellarAsset(params.destinationAsset),
+          })
+        );
+      }
+    }
+
+    builder.addOperation(this.buildPathPaymentStrictSendOp(params));
+    return builder.setTimeout(60).build();
+  }
+
+  /** Submit a signed Horizon transaction XDR and return its ledger hash. */
+  public async submitTransaction(signedXdr: string): Promise<{ hash: string }> {
+    const tx = TransactionBuilder.fromXDR(signedXdr, this.networkPassphrase);
+    const res = await this.server.submitTransaction(tx);
+    return { hash: res.hash };
   }
 }

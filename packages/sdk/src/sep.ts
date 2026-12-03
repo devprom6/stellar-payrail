@@ -1,4 +1,10 @@
-import type { Sep24AnchorInfo, Sep24AssetInfo } from "./types.js";
+import type {
+  Sep10ChallengeResponse,
+  Sep24AnchorInfo,
+  Sep24AssetInfo,
+  Sep24TransactionStatus,
+  Sep24WithdrawResponse,
+} from "./types.js";
 
 /**
  * Parse a Stellar SEP-1 `stellar.toml` string for SEP-10 and SEP-24 endpoints.
@@ -24,7 +30,9 @@ export class AnchorDiscovery {
     const cleanDomain = domain.replace(/^https?:\/\//, "").replace(/\/+$/, "");
     const tomlRes = await fetch(`https://${cleanDomain}/.well-known/stellar.toml`);
     if (!tomlRes.ok) {
-      throw new Error(`Failed to fetch stellar.toml from ${cleanDomain}: ${tomlRes.status}`);
+      throw new Error(
+        `Failed to fetch stellar.toml from ${cleanDomain}: ${tomlRes.status}`
+      );
     }
 
     const tomlText = await tomlRes.text();
@@ -52,6 +60,101 @@ export class AnchorDiscovery {
       withdrawAssets,
       depositAssets,
     };
+  }
+}
+
+export class Sep10Client {
+  public readonly webAuthEndpoint: string;
+
+  constructor(webAuthEndpoint: string) {
+    this.webAuthEndpoint = webAuthEndpoint.replace(/\/+$/, "");
+  }
+
+  public async fetchChallenge(account: string): Promise<Sep10ChallengeResponse> {
+    const url = `${this.webAuthEndpoint}?account=${encodeURIComponent(account)}`;
+    const res = await fetch(url);
+    if (!res.ok) {
+      throw new Error(`SEP-10 challenge failed: ${res.status}`);
+    }
+    return (await res.json()) as Sep10ChallengeResponse;
+  }
+
+  public async submitChallenge(signedTransactionXdr: string): Promise<string> {
+    const res = await fetch(this.webAuthEndpoint, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ transaction: signedTransactionXdr }),
+    });
+    if (!res.ok) {
+      throw new Error(`SEP-10 token exchange failed: ${res.status}`);
+    }
+    const json = (await res.json()) as { token?: string; error?: string };
+    if (!json.token) {
+      throw new Error(json.error ?? "SEP-10 response missing JWT token");
+    }
+    return json.token;
+  }
+}
+
+export class Sep24Client {
+  public readonly transferServer: string;
+
+  constructor(transferServer: string) {
+    this.transferServer = transferServer.replace(/\/+$/, "");
+  }
+
+  public async startInteractiveWithdraw(params: {
+    jwtToken: string;
+    assetCode: string;
+    account: string;
+    amount?: string;
+  }): Promise<Sep24WithdrawResponse> {
+    const body = new URLSearchParams({
+      asset_code: params.assetCode,
+      account: params.account,
+    });
+    if (params.amount) {
+      body.set("amount", params.amount);
+    }
+
+    const res = await fetch(
+      `${this.transferServer}/transactions/withdraw/interactive`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${params.jwtToken}`,
+          "Content-Type": "application/x-www-form-urlencoded",
+        },
+        body: body.toString(),
+      }
+    );
+
+    if (!res.ok) {
+      const errText = await res.text();
+      throw new Error(`SEP-24 interactive withdraw failed (${res.status}): ${errText}`);
+    }
+
+    return (await res.json()) as Sep24WithdrawResponse;
+  }
+
+  public async getTransactionStatus(
+    jwtToken: string,
+    id: string
+  ): Promise<Sep24TransactionStatus> {
+    const res = await fetch(
+      `${this.transferServer}/transaction?id=${encodeURIComponent(id)}`,
+      {
+        headers: { Authorization: `Bearer ${jwtToken}` },
+      }
+    );
+    if (!res.ok) {
+      throw new Error(`SEP-24 transaction status failed: ${res.status}`);
+    }
+    const json = (await res.json()) as { transaction?: Sep24TransactionStatus };
+    if (!json.transaction) {
+      throw new Error("SEP-24 response missing transaction object");
+    }
+    return json.transaction;
   }
 }
 

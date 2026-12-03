@@ -4,6 +4,7 @@ import {
   BASE_FEE,
   Contract,
   Networks,
+  StrKey,
   Transaction,
   TransactionBuilder,
   nativeToScVal,
@@ -24,6 +25,7 @@ import type {
   PayRailConfig,
   ProtocolConfig,
   StreamParams,
+  SubmitTxResult,
 } from "./types.js";
 
 const DEFAULT_RPC_URLS: Record<NetworkPreset, string> = {
@@ -38,6 +40,59 @@ const DEFAULT_PASSPHRASES: Record<NetworkPreset, string> = {
 
 const DUMMY_SOURCE_ACCOUNT =
   "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF";
+
+export const BPS_DENOMINATOR = 10_000n;
+
+export const PAYRAIL_ERROR_MESSAGES: Record<number, string> = {
+  1: "Contract is already initialized.",
+  2: "Contract is not initialized.",
+  3: "Unauthorized caller for this agreement action.",
+  4: "Amount must be greater than zero.",
+  5: "Invalid stream time range (check start, cliff, and end times).",
+  6: "Protocol fee exceeds the 5.00% (500 bps) hard cap.",
+  7: "Agreement not found on-chain.",
+  8: "Invalid agreement type for this operation.",
+  9: "This stream is non-cancellable.",
+  10: "Agreement is already completed or cancelled.",
+  11: "Nothing is currently claimable (before cliff or already claimed).",
+  12: "Milestone index is out of bounds.",
+  13: "Invalid milestone status transition.",
+  14: "Batch or milestone list cannot be empty.",
+  15: "Dispute split basis points cannot exceed 10,000 (100%).",
+  16: "Arithmetic overflow in escrow calculation.",
+  17: "Protocol is currently paused by the administrator.",
+  18: "Dispute has not reached the 14-day timeout yet.",
+};
+
+/** Decode a Soroban contract error or RPC failure into a human-readable message. */
+export function decodePayRailError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err);
+  const match = raw.match(/Error\(Contract,\s*#(\d+)\)/);
+  if (match) {
+    const code = Number(match[1]);
+    if (PAYRAIL_ERROR_MESSAGES[code]) {
+      return `PayRail Error #${code}: ${PAYRAIL_ERROR_MESSAGES[code]}`;
+    }
+  }
+  return raw;
+}
+
+/** Validate a Stellar account (G...) or contract (C...) StrKey address. */
+export function isValidStellarAddress(address: string): boolean {
+  const trimmed = address.trim();
+  return (
+    StrKey.isValidEd25519PublicKey(trimmed) || StrKey.isValidContract(trimmed)
+  );
+}
+
+/** Compute protocol fee and net payout matching `disburse_with_fee` 1:1. */
+export function computeProtocolFee(
+  grossAmount: bigint,
+  feeBps: number
+): { fee: bigint; net: bigint } {
+  const fee = (grossAmount * BigInt(feeBps)) / BPS_DENOMINATOR;
+  return { fee, net: grossAmount - fee };
+}
 
 /** Convert a decimal token amount (e.g. "1250.50") to 7-decimal Stellar stroops. */
 export function toStroops(amount: number | string, decimals = 7): bigint {
@@ -76,6 +131,61 @@ export function computeVestedAmount(
   const elapsed = BigInt(Math.max(0, now - startTime));
   const duration = BigInt(Math.max(1, endTime - startTime));
   return (totalAmount * elapsed) / duration;
+}
+
+const AGREEMENT_KIND_BY_CODE: Record<number, AgreementKind> = {
+  0: "Stream",
+  1: "Milestone",
+};
+
+const AGREEMENT_STATUS_BY_CODE: Record<number, AgreementStatus> = {
+  0: "Active",
+  1: "Completed",
+  2: "Cancelled",
+};
+
+const MILESTONE_STATUS_BY_CODE: Record<number, MilestoneStatus> = {
+  0: "Pending",
+  1: "Submitted",
+  2: "Approved",
+  3: "Disputed",
+  4: "Resolved",
+};
+
+function parseEnumByMap<T extends string>(
+  val: unknown,
+  byCode: Record<number, T>,
+  fallback: T
+): T {
+  if (typeof val === "number" && val in byCode) {
+    return byCode[val];
+  }
+  if (typeof val === "bigint" && Number(val) in byCode) {
+    return byCode[Number(val)];
+  }
+  if (typeof val === "string") {
+    const asNum = Number(val);
+    if (!Number.isNaN(asNum) && val.trim() !== "" && asNum in byCode) {
+      return byCode[asNum];
+    }
+    return val as T;
+  }
+  if (Array.isArray(val) && val.length > 0) {
+    return parseEnumByMap(val[0], byCode, fallback);
+  }
+  return fallback;
+}
+
+export function parseAgreementKind(val: unknown): AgreementKind {
+  return parseEnumByMap(val, AGREEMENT_KIND_BY_CODE, "Stream");
+}
+
+export function parseAgreementStatus(val: unknown): AgreementStatus {
+  return parseEnumByMap(val, AGREEMENT_STATUS_BY_CODE, "Active");
+}
+
+export function parseMilestoneStatus(val: unknown): MilestoneStatus {
+  return parseEnumByMap(val, MILESTONE_STATUS_BY_CODE, "Pending");
 }
 
 export class PayRailClient {
@@ -247,6 +357,91 @@ export class PayRailClient {
     ]);
   }
 
+  public async buildCancelExpiredDisputeTx(
+    employer: string,
+    agreementId: bigint | number,
+    milestoneIndex: number
+  ): Promise<Transaction> {
+    return this.buildContractTx(employer, "cancel_expired_dispute", [
+      nativeToScVal(BigInt(agreementId), { type: "u64" }),
+      nativeToScVal(milestoneIndex, { type: "u32" }),
+    ]);
+  }
+
+  public async buildUpdateFeeTx(
+    admin: string,
+    feeCollector: string,
+    feeBps: number
+  ): Promise<Transaction> {
+    return this.buildContractTx(admin, "update_fee", [
+      Address.fromString(feeCollector).toScVal(),
+      nativeToScVal(feeBps, { type: "u32" }),
+    ]);
+  }
+
+  public async buildSetPausedTx(
+    admin: string,
+    paused: boolean
+  ): Promise<Transaction> {
+    return this.buildContractTx(admin, "set_paused", [
+      nativeToScVal(paused, { type: "bool" }),
+    ]);
+  }
+
+  public async buildTransferAdminTx(
+    admin: string,
+    newAdmin: string
+  ): Promise<Transaction> {
+    return this.buildContractTx(admin, "transfer_admin", [
+      Address.fromString(newAdmin).toScVal(),
+    ]);
+  }
+
+  /**
+   * Submit a signed Soroban transaction XDR, poll until finalized, and decode its return value.
+   */
+  public async submitSignedTransaction<T = unknown>(
+    signedXdr: string,
+    options?: { pollIntervalMs?: number; timeoutMs?: number }
+  ): Promise<SubmitTxResult<T>> {
+    const pollIntervalMs = options?.pollIntervalMs ?? 1500;
+    const timeoutMs = options?.timeoutMs ?? 60_000;
+
+    const tx = TransactionBuilder.fromXDR(signedXdr, this.networkPassphrase);
+    const sendRes = await this.server.sendTransaction(tx);
+
+    if (sendRes.status === "ERROR") {
+      throw new Error(
+        `Transaction rejected by Soroban RPC: ${JSON.stringify(sendRes.errorResult ?? sendRes)}`
+      );
+    }
+
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const txRes = await this.server.getTransaction(sendRes.hash);
+      if (txRes.status === rpc.Api.GetTransactionStatus.SUCCESS) {
+        const returnValue = txRes.returnValue
+          ? (scValToNative(txRes.returnValue) as T)
+          : (undefined as T);
+        return {
+          hash: sendRes.hash,
+          ledger: txRes.ledger,
+          returnValue,
+        };
+      }
+      if (txRes.status === rpc.Api.GetTransactionStatus.FAILED) {
+        throw new Error(
+          `Transaction failed on-chain (${sendRes.hash}): ${JSON.stringify(txRes.resultXdr ?? "FAILED")}`
+        );
+      }
+      await new Promise((resolve) => setTimeout(resolve, pollIntervalMs));
+    }
+
+    throw new Error(
+      `Timed out waiting for transaction ${sendRes.hash} to confirm`
+    );
+  }
+
   public async getAgreement(agreementId: bigint | number): Promise<Agreement> {
     const raw = await this.simulateRead("get_agreement", [
       nativeToScVal(BigInt(agreementId), { type: "u64" }),
@@ -275,6 +470,57 @@ export class PayRailClient {
     return Array.isArray(raw) ? raw.map((v) => BigInt(v)) : [];
   }
 
+  public async getArbiterAgreements(arbiter: string): Promise<bigint[]> {
+    const raw = await this.simulateRead("get_arbiter_agreements", [
+      Address.fromString(arbiter).toScVal(),
+    ]);
+    return Array.isArray(raw) ? raw.map((v) => BigInt(v)) : [];
+  }
+
+  public async getEmployerAgreementsPage(
+    employer: string,
+    offset: number,
+    limit: number
+  ): Promise<bigint[]> {
+    const raw = await this.simulateRead("get_employer_agreements_page", [
+      Address.fromString(employer).toScVal(),
+      nativeToScVal(offset, { type: "u32" }),
+      nativeToScVal(limit, { type: "u32" }),
+    ]);
+    return Array.isArray(raw) ? raw.map((v) => BigInt(v)) : [];
+  }
+
+  public async getRecipientAgreementsPage(
+    recipient: string,
+    offset: number,
+    limit: number
+  ): Promise<bigint[]> {
+    const raw = await this.simulateRead("get_recipient_agreements_page", [
+      Address.fromString(recipient).toScVal(),
+      nativeToScVal(offset, { type: "u32" }),
+      nativeToScVal(limit, { type: "u32" }),
+    ]);
+    return Array.isArray(raw) ? raw.map((v) => BigInt(v)) : [];
+  }
+
+  public async getArbiterAgreementsPage(
+    arbiter: string,
+    offset: number,
+    limit: number
+  ): Promise<bigint[]> {
+    const raw = await this.simulateRead("get_arbiter_agreements_page", [
+      Address.fromString(arbiter).toScVal(),
+      nativeToScVal(offset, { type: "u32" }),
+      nativeToScVal(limit, { type: "u32" }),
+    ]);
+    return Array.isArray(raw) ? raw.map((v) => BigInt(v)) : [];
+  }
+
+  public async getAgreementCount(): Promise<bigint> {
+    const raw = await this.simulateRead("get_agreement_count", []);
+    return BigInt(raw as string | number | bigint);
+  }
+
   public async getProtocolConfig(): Promise<ProtocolConfig> {
     const raw = (await this.simulateRead("get_protocol_config", [])) as Record<
       string,
@@ -284,6 +530,7 @@ export class PayRailClient {
       admin: String(raw.admin),
       feeCollector: String(raw.fee_collector),
       feeBps: Number(raw.fee_bps),
+      paused: Boolean(raw.paused),
     };
   }
 
@@ -328,13 +575,7 @@ export class PayRailClient {
   }
 }
 
-function parseEnumTag(val: unknown): string {
-  if (typeof val === "string") return val;
-  if (Array.isArray(val) && val.length > 0) return String(val[0]);
-  return String(val);
-}
-
-function parseAgreement(raw: unknown): Agreement {
+export function parseAgreement(raw: unknown): Agreement {
   const data = raw as Record<string, unknown>;
   const rawMilestones = Array.isArray(data.milestones) ? data.milestones : [];
   const milestones: Milestone[] = rawMilestones.map((item) => {
@@ -342,14 +583,15 @@ function parseAgreement(raw: unknown): Agreement {
     return {
       description: String(m.description),
       amount: BigInt(m.amount as string | number | bigint),
-      status: parseEnumTag(m.status) as MilestoneStatus,
+      status: parseMilestoneStatus(m.status),
+      disputedAt: Number(m.disputed_at ?? 0),
     };
   });
 
   return {
     id: BigInt(data.id as string | number | bigint),
-    kind: parseEnumTag(data.kind) as AgreementKind,
-    status: parseEnumTag(data.status) as AgreementStatus,
+    kind: parseAgreementKind(data.kind),
+    status: parseAgreementStatus(data.status),
     employer: String(data.employer),
     recipient: String(data.recipient),
     arbiter: data.arbiter ? String(data.arbiter) : null,

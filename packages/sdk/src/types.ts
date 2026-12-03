@@ -21,6 +21,7 @@ export interface Milestone {
   description: string;
   amount: bigint;
   status: MilestoneStatus;
+  disputedAt: number;
 }
 
 export interface MilestoneInput {
@@ -70,6 +71,13 @@ export interface ProtocolConfig {
   admin: string;
   feeCollector: string;
   feeBps: number;
+  paused: boolean;
+}
+
+export interface SubmitTxResult<T = unknown> {
+  hash: string;
+  ledger?: number;
+  returnValue: T;
 }
 
 export interface AssetDescriptor {
@@ -96,6 +104,8 @@ export interface CorridorPreset {
   anchorDomain: string;
   indicativeRate: number;
   settlementTime: string;
+  testnetAsset?: AssetDescriptor;
+  mainnetAsset?: AssetDescriptor;
 }
 
 export interface Sep24AssetInfo {
@@ -112,4 +122,24 @@ export interface Sep24AnchorInfo {
   webAuthEndpoint: string | null;
   withdrawAssets: Record<string, Sep24AssetInfo>;
   depositAssets: Record<string, Sep24AssetInfo>;
+}
+
+export interface Sep10ChallengeResponse {
+  transaction: string;
+  network_passphrase?: string;
+}
+
+export interface Sep24WithdrawResponse {
+  type: string;
+  url: string;
+  id: string;
+}
+
+export interface Sep24TransactionStatus {
+  id: string;
+  kind: string;
+  status: string;
+  amount_in?: string;
+  amount_out?: string;
+  more_info_url?: string;
 }
