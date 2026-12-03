@@ -9,7 +9,7 @@ import { signWithFreighter } from "./wallet";
 
 export const CONTRACT_ID =
   import.meta.env.VITE_PAYRAIL_CONTRACT_ID ??
-  "CCBW65LH6QB6N5ORT2WSMQZ2XUU7ZFGUJTPRYIJLB77UBZCKABRMUCPI";
+  "CAJQOZAKLSXXB6QHHKZYLK7AQAPYBTRCTFXFU6MP3EBXQCE7TM5YTRDO";
 
 export const STELLAR_NETWORK: NetworkPreset =
   import.meta.env.VITE_STELLAR_NETWORK === "mainnet" ? "mainnet" : "testnet";

@@ -49,18 +49,18 @@ Global remote teams and distributed organizations paying international contracto
 | Property | Value |
 |---|---|
 | **Network** | Stellar Testnet (`Test SDF Network ; September 2015`) |
-| **Contract ID** | `CCBW65LH6QB6N5ORT2WSMQZ2XUU7ZFGUJTPRYIJLB77UBZCKABRMUCPI` |
-| **WASM Hash** | `f9e4e118a1ce6e635dd9e3b640a97e50890d21707967a75f34f50ed9122fbe67` |
-| **WASM Size** | `20,339 bytes` (optimized) |
+| **Contract ID** | `CAJQOZAKLSXXB6QHHKZYLK7AQAPYBTRCTFXFU6MP3EBXQCE7TM5YTRDO` |
+| **WASM Hash** | `0555076c6b4ebb03ff1b10d22178114a15db1904234dd25ca789352c965e0565` |
+| **WASM Size** | `28,293 bytes` (optimized) |
 | **Protocol Fee** | `50 bps` (`0.50%`, hard-capped at `500 bps` / `5.00%`) |
-| **Stellar Expert** | [View Contract on Stellar Expert](https://stellar.expert/explorer/testnet/contract/CCBW65LH6QB6N5ORT2WSMQZ2XUU7ZFGUJTPRYIJLB77UBZCKABRMUCPI) |
-| **Stellar Lab** | [Inspect in Stellar Lab](https://lab.stellar.org/r/testnet/contract/CCBW65LH6QB6N5ORT2WSMQZ2XUU7ZFGUJTPRYIJLB77UBZCKABRMUCPI) |
+| **Stellar Expert** | [View Contract on Stellar Expert](https://stellar.expert/explorer/testnet/contract/CAJQOZAKLSXXB6QHHKZYLK7AQAPYBTRCTFXFU6MP3EBXQCE7TM5YTRDO) |
+| **Stellar Lab** | [Inspect in Stellar Lab](https://lab.stellar.org/r/testnet/contract/CAJQOZAKLSXXB6QHHKZYLK7AQAPYBTRCTFXFU6MP3EBXQCE7TM5YTRDO) |
 
 Verify the live contract state directly with the Stellar CLI:
 
 ```bash
 stellar contract invoke \
-  --id CCBW65LH6QB6N5ORT2WSMQZ2XUU7ZFGUJTPRYIJLB77UBZCKABRMUCPI \
+  --id CAJQOZAKLSXXB6QHHKZYLK7AQAPYBTRCTFXFU6MP3EBXQCE7TM5YTRDO \
   --network testnet \
   -- get_protocol_config
 ```
@@ -206,7 +206,7 @@ Source: [`packages/sdk/src/`](packages/sdk/src)
 import { PayRailClient, toStroops, fromStroops } from "@payrail/sdk";
 
 const client = new PayRailClient({
-  contractId: "CCBW65LH6QB6N5ORT2WSMQZ2XUU7ZFGUJTPRYIJLB77UBZCKABRMUCPI",
+  contractId: "CAJQOZAKLSXXB6QHHKZYLK7AQAPYBTRCTFXFU6MP3EBXQCE7TM5YTRDO",
   network: "testnet",
 });
 
@@ -310,7 +310,7 @@ The React + Vite + Tailwind CSS v4 dashboard provides:
 See [`apps/web/.env.example`](apps/web/.env.example):
 
 ```env
-VITE_PAYRAIL_CONTRACT_ID=CCBW65LH6QB6N5ORT2WSMQZ2XUU7ZFGUJTPRYIJLB77UBZCKABRMUCPI
+VITE_PAYRAIL_CONTRACT_ID=CAJQOZAKLSXXB6QHHKZYLK7AQAPYBTRCTFXFU6MP3EBXQCE7TM5YTRDO
 VITE_STELLAR_NETWORK=testnet
 VITE_SOROBAN_RPC_URL=https://soroban-testnet.stellar.org
 VITE_HORIZON_URL=https://horizon-testnet.stellar.org
