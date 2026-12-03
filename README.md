@@ -138,33 +138,38 @@ sequenceDiagram
 
 Source: [`contracts/payrail-escrow/src/`](contracts/payrail-escrow/src)
 
-### Exported Functions (17)
+### Exported Functions
 
 | Function | Caller Auth | Description |
 |---|---|---|
-| `initialize(admin, fee_collector, fee_bps)` | None (one-time) | Initializes protocol admin, fee collector, and fee (`<= 500` bps). |
+| `__constructor(admin, fee_collector, fee_bps)` | Deployer (atomic) | Atomically initializes protocol admin, fee collector, `paused = false`, and fee (`<= 500` bps) on deploy. |
 | `update_fee(fee_collector, fee_bps)` | `admin` | Updates fee collector and fee bps (`<= 500` bps). |
+| `set_paused(paused)` | `admin` | Pauses/unpauses new agreement creation without freezing existing claims or refunds. |
+| `transfer_admin(new_admin)` | `admin` + `new_admin` | Two-party authorized protocol admin transfer. |
+| `upgrade(new_wasm_hash)` | `admin` | Upgrades contract WASM via `update_current_contract`. |
 | `create_stream(employer, recipient, token, total_amount, start_time, cliff_time, end_time, cancellable)` | `employer` | Creates and funds a linear vesting stream; returns `u64` agreement ID. |
 | `create_batch_streams(employer, token, items)` | `employer` | Atomically funds multiple `BatchStreamItem`s in one transfer; returns `Vec<u64>`. |
 | `get_claimable(agreement_id)` | Read-only | Returns currently claimable amount for a stream. |
 | `claim_stream(agreement_id)` | `recipient` | Disburses accrued stream balance (net of fee); marks `Completed` at 100%. |
 | `cancel_stream(agreement_id)` | `employer` | Settles accrued pay to recipient and refunds unvested balance to employer. |
-| `create_milestone_escrow(employer, recipient, arbiter, token, milestones)` | `employer` | Creates and funds a multi-milestone escrow; returns `u64` agreement ID. |
+| `create_milestone_escrow(employer, recipient, arbiter, token, milestones)` | `employer` | Creates and funds a multi-milestone escrow and indexes `arbiter`; returns `u64` agreement ID. |
 | `submit_milestone(agreement_id, milestone_index)` | `recipient` | Transitions milestone `Pending -> Submitted`. |
 | `approve_milestone(agreement_id, milestone_index)` | `employer` | Releases milestone funds (net of fee); marks `Approved`. |
-| `raise_dispute(agreement_id, milestone_index, caller)` | `employer` or `recipient` | Transitions milestone `Pending | Submitted -> Disputed`. |
+| `raise_dispute(agreement_id, milestone_index, caller)` | `employer` or `recipient` | Transitions milestone `Pending | Submitted -> Disputed` and records `disputed_at`. |
 | `resolve_dispute(agreement_id, milestone_index, recipient_bps)` | `arbiter` | Splits disputed milestone between recipient (`recipient_bps / 10_000`) and employer refund. |
+| `cancel_expired_dispute(agreement_id, milestone_index)` | `employer` | Reclaims 100% of a disputed milestone if unresolved after 14 days (`DISPUTE_TIMEOUT_SECS`). |
 | `get_agreement(agreement_id)` | Read-only | Returns full `Agreement` struct. |
-| `get_employer_agreements(employer)` | Read-only | Returns `Vec<u64>` of agreement IDs created by `employer`. |
-| `get_recipient_agreements(recipient)` | Read-only | Returns `Vec<u64>` of agreement IDs assigned to `recipient`. |
-| `get_protocol_config()` | Read-only | Returns `ProtocolConfig`. |
+| `get_employer_agreements(employer)` / `_page` | Read-only | Returns `Vec<u64>` of agreement IDs created by `employer` (O(1) indexed, paginated). |
+| `get_recipient_agreements(recipient)` / `_page` | Read-only | Returns `Vec<u64>` of agreement IDs assigned to `recipient` (O(1) indexed, paginated). |
+| `get_arbiter_agreements(arbiter)` / `_page` | Read-only | Returns `Vec<u64>` of agreement IDs assigned to `arbiter` (O(1) indexed, paginated). |
+| `get_protocol_config()` | Read-only | Returns `ProtocolConfig` (`admin`, `fee_collector`, `fee_bps`, `paused`). |
 | `get_agreement_count()` | Read-only | Returns total agreements created (`u64`). |
 
 ### Error Codes (`PayRailError`)
 
 | Code | Variant | Meaning |
 |---|---|---|
-| `1` | `AlreadyInitialized` | `initialize` called more than once |
+| `1` | `AlreadyInitialized` | Reserved legacy error code |
 | `2` | `NotInitialized` | Contract not yet initialized |
 | `3` | `Unauthorized` | Caller lacks permission for this action |
 | `4` | `InvalidAmount` | Amount must be `> 0` |
@@ -179,11 +184,15 @@ Source: [`contracts/payrail-escrow/src/`](contracts/payrail-escrow/src)
 | `13` | `InvalidMilestoneStatus` | Invalid milestone state transition |
 | `14` | `EmptyBatch` | Empty `items` or `milestones` vector |
 | `15` | `InvalidSplitBps` | `recipient_bps > 10_000` |
+| `16` | `Overflow` | Checked arithmetic overflow |
+| `17` | `ContractPaused` | New agreement creation paused by admin |
+| `18` | `DisputeNotTimedOut` | Dispute has not reached the 14-day timeout |
 
 ### Security & Storage Design
 - **Instance Storage** stores `ProtocolConfig` and `AgreementCount`, extending TTL (`100_000` threshold / `518_400` ledgers) on mutations.
-- **Persistent Storage** stores `Agreement(u64)` and party indexes (`EmployerAgreements`, `RecipientAgreements`) with `1_036_800` ledger TTL extensions, preventing unbounded instance-storage bloat.
-- **Zero-Stuck-Funds Invariant:** All stream cancellations and dispute splits account for 100% of escrowed tokens (`net + fee + refund == gross`).
+- **Persistent Storage** stores `Agreement(u64)` and O(1) per-party indexed keys (`PartyCount(Address, role)`, `PartyAgreement(Address, role, idx)`) for employers, recipients, and arbiters with `1_036_800` ledger TTL extensions, preventing unbounded vector bloat.
+- **Structured Events:** All mutations emit Soroban `#[contractevent]` events including `agreement_id` topics for off-chain indexing.
+- **Zero-Stuck-Funds Invariant:** All stream cancellations, dispute splits, and 14-day expired dispute reclaims account for 100% of escrowed tokens (`net + fee + refund == gross`).
 
 ---
 
@@ -256,15 +265,33 @@ if (quotes.length > 0) {
 | `USDC → PHP` | Southeast Asia | `PHP` | `coins.ph` |
 | `USDC → XLM` | Global Stellar | `XLM` | `stellar.org` |
 
-### 3. SEP-1 & SEP-24 Anchor Discovery (`AnchorDiscovery`)
+### 3. SEP-1, SEP-10 & SEP-24 Anchor Off-Ramps (`AnchorDiscovery`, `Sep10Client`, `Sep24Client`)
 
 ```ts
-import { AnchorDiscovery } from "@payrail/sdk";
+import { AnchorDiscovery, Sep10Client, Sep24Client } from "@payrail/sdk";
 
 const anchors = new AnchorDiscovery();
 const info = await anchors.discoverAnchor("testanchor.stellar.org");
-console.log(info.transferServerSep24, info.withdrawAssets);
+
+const sep10 = new Sep10Client(info.webAuthEndpoint!);
+const challenge = await sep10.fetchChallenge("G...");
+// Sign challenge.transaction with Freighter / Keypair, then exchange for JWT:
+const jwt = await sep10.submitChallenge(signedChallengeXdr);
+
+const sep24 = new Sep24Client(info.transferServerSep24!);
+const withdraw = await sep24.startInteractiveWithdraw({
+  jwtToken: jwt,
+  assetCode: "USDC",
+  account: "G...",
+  amount: "100",
+});
 ```
+
+Additional SDK utilities:
+- `submitSignedTransaction()` — submits signed Soroban XDR, polls `getTransaction`, and decodes `returnValue`.
+- `decodePayRailError()` — maps `Error(Contract, #1..#18)` into human-readable messages.
+- `computeProtocolFee()` & `isValidStellarAddress()` — fee math and Stellar StrKey validation.
+- `PathPaymentEngine.buildPathPaymentTx()` — builds Horizon `pathPaymentStrictSend` transactions with automatic `changeTrust` when needed.
 
 ---
 
@@ -273,10 +300,10 @@ console.log(info.transferServerSep24, info.withdrawAssets);
 Source: [`apps/web/src/`](apps/web/src)
 
 The React + Vite + Tailwind CSS v4 dashboard provides:
-- **Freighter Wallet Integration** (`@stellar/freighter-api` v6) + **Interactive Sandbox Mode** (toggle between `Employer`, `Recipient`, and `Arbiter` personas without requiring browser extensions).
-- **Overview & Agreements:** Live 1-second ticking streamed progress bars, claim/cancel actions, milestone submission/approval, and arbiter split-resolution slider.
-- **Atomic Batch Payroll:** Multi-recipient table with CSV paste import (`Name, Address, USDC, Days`) and single-transaction batch creation.
-- **FX Corridors & Off-Ramps:** Interactive cross-border FX estimator querying Horizon Testnet path payments alongside SEP-24 anchor corridors.
+- **Live Soroban RPC + Freighter Execution** (`@stellar/freighter-api` v6) & **Interactive Sandbox Mode** (toggle between `Employer`, `Recipient`, and `Arbiter` personas without requiring browser extensions).
+- **Overview & Agreements:** On-chain agreement sync (`employer`, `recipient`, and `arbiter` indexes), live 1-second ticking streamed progress bars, net payout after protocol fee, claim/cancel actions, milestone submission/approval, arbiter split-resolution slider, and 14-day expired dispute reclaim.
+- **Atomic Batch Payroll:** Multi-recipient table with CSV paste import (`Name, Address, USDC, Days`), token SAC selector, StrKey validation, and single-transaction `create_batch_streams` execution.
+- **FX Corridors & Off-Ramps:** Live Horizon `PathPaymentStrictSend` quote & swap execution (with automatic trustline check/creation) alongside SEP-1 / SEP-10 / SEP-24 interactive anchor withdrawals.
 
 ### Environment Variables (`apps/web/.env`)
 
@@ -371,11 +398,27 @@ This script generates/funds a `payrail-deployer` Testnet identity, builds the op
 
 ## Roadmap
 
-| Milestone | Scope | Key Deliverables |
-|---|---|---|
-| **M1 — Testnet MVP & SDK** *(Current)* | `payrail-escrow` Soroban contract, `@payrail/sdk`, Freighter + Sandbox Web UI | 7 contract tests, 6 SDK tests, optimized WASM, live Testnet deployment, CI |
-| **M2 — Security Audit & SEP-24 Pilots** | External Soroban audit, SEP-10 WebAuth + live SEP-24 interactive off-ramps, passkey smart-wallet support | Audit report, 2 live regional anchor off-ramp integrations |
-| **M3 — Mainnet Launch & B2B Onboarding** | Mainnet deployment, treasury multi-sig support, scheduled CSV/API payroll automation | Mainnet contract, active B2B payroll cohorts |
+### Phase 1 — Core Protocol & Testnet MVP *(Completed)*
+- [x] `payrail-escrow` Soroban smart contract (linear streaming with cliff, atomic batch payroll, milestone escrow, arbiter split resolution)
+- [x] `@payrail/sdk` TypeScript client, `PathPaymentEngine`, and `AnchorDiscovery`
+- [x] React + Vite + Tailwind CSS v4 web console with Interactive Sandbox & Freighter wallet support
+- [x] GitHub Actions CI pipeline for Soroban Rust tests, release WASM build, SDK tests, and web build
+
+### Phase 2 — Full-Stack Integration, Hardening & SEP-24 *(Completed)*
+- [x] Contract hardening: atomic `__constructor`, O(1) paginated party/arbiter indexing, checked arithmetic, pause/admin-transfer/upgrade governance, 14-day dispute timeout recovery, and `#[contractevent]` events
+- [x] SDK completeness: numeric Soroban enum decoding, `submitSignedTransaction` confirmation polling, `decodePayRailError`, `Sep10Client` + `Sep24Client`, and `buildPathPaymentTx` with trustline checks
+- [x] Web console live integration: on-chain agreement sync, Freighter signing & submission, address-based role enforcement, protocol fee display, live Horizon path-payment execution, and SEP-10/SEP-24 interactive withdrawals
+
+### Phase 3 — Security Audit, Off-Chain Indexing & Regional Pilots *(Upcoming)*
+- [ ] External third-party Soroban smart contract security audit & formal invariant verification
+- [ ] Dedicated off-chain indexer (PostgreSQL + Horizon/RPC event ingestion) for cross-device agreement metadata & analytics
+- [ ] Live regional SEP-24 anchor pilot integrations (SEPA EURC, West Africa NGNC, LATAM BRL/ARS)
+- [ ] Passkey smart-wallet support (SEP-53 / Soroban WebAuthn) for frictionless contractor onboarding
+
+### Phase 4 — Mainnet Launch & Enterprise Treasury *(Planned)*
+- [ ] Stellar Mainnet contract deployment & multi-sig admin governance
+- [ ] Enterprise treasury multi-sig approval workflows & scheduled recurring CSV/API payroll runs
+- [ ] Automated tax/invoice PDF exports and accounting ERP webhooks
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for contract invariants, TTL management, and security design.
 
