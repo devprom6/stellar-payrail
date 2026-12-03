@@ -19,6 +19,7 @@ import {
 } from "./lib/demo-data";
 import {
   CONTRACT_ID,
+  STELLAR_NETWORK,
   createPayRailClient,
   loadOnChainAgreements,
   saveAgreementMeta,
@@ -636,7 +637,13 @@ export default function App() {
           />
         )}
 
-        {tab === "corridors" && <CorridorQuotePanel />}
+        {tab === "corridors" && (
+          <CorridorQuotePanel
+            wallet={wallet}
+            network={STELLAR_NETWORK}
+            notify={notify}
+          />
+        )}
       </main>
 
       <CreateAgreementModal
