@@ -7,7 +7,7 @@ use soroban_sdk::{
 
 use crate::{
     AgreementStatus, BatchStreamItem, MilestoneInput, MilestoneStatus, PayRailError,
-    PayRailEscrowContract, PayRailEscrowContractClient,
+    PayRailEscrowContract, PayRailEscrowContractClient, DISPUTE_TIMEOUT_SECS,
 };
 
 struct TestFixture<'a> {
@@ -27,14 +27,15 @@ fn setup_fixture<'a>() -> TestFixture<'a> {
     env.mock_all_auths();
     env.ledger().set_timestamp(1_000);
 
-    let contract_id = env.register(PayRailEscrowContract, ());
-    let client = PayRailEscrowContractClient::new(&env, &contract_id);
-
     let admin = Address::generate(&env);
     let fee_collector = Address::generate(&env);
     let employer = Address::generate(&env);
     let recipient = Address::generate(&env);
     let arbiter = Address::generate(&env);
+
+    // 50 bps = 0.50% initialized atomically via __constructor
+    let contract_id = env.register(PayRailEscrowContract, (&admin, &fee_collector, &50u32));
+    let client = PayRailEscrowContractClient::new(&env, &contract_id);
 
     let token_admin = Address::generate(&env);
     let sac = env.register_stellar_asset_contract_v2(token_admin);
@@ -43,9 +44,6 @@ fn setup_fixture<'a>() -> TestFixture<'a> {
     let token = token::Client::new(&env, &token_id);
 
     token_admin_client.mint(&employer, &100_000_0000000);
-
-    // 50 bps = 0.50%
-    client.initialize(&admin, &fee_collector, &50);
 
     TestFixture {
         env,
@@ -61,20 +59,20 @@ fn setup_fixture<'a>() -> TestFixture<'a> {
 }
 
 #[test]
-fn test_initialize_validation_and_fee_cap() {
+fn test_constructor_validation_and_fee_cap() {
     let f = setup_fixture();
 
-    let dup = f
-        .client
-        .try_initialize(&f.admin, &f.fee_collector, &50);
-    assert_eq!(dup, Err(Ok(PayRailError::AlreadyInitialized)));
+    let cfg = f.client.get_protocol_config();
+    assert_eq!(cfg.admin, f.admin);
+    assert_eq!(cfg.fee_bps, 50);
+    assert!(!cfg.paused);
 
     let high_fee = f.client.try_update_fee(&f.fee_collector, &501);
     assert_eq!(high_fee, Err(Ok(PayRailError::FeeTooHigh)));
 
     f.client.update_fee(&f.fee_collector, &100);
-    let cfg = f.client.get_protocol_config();
-    assert_eq!(cfg.fee_bps, 100);
+    let updated = f.client.get_protocol_config();
+    assert_eq!(updated.fee_bps, 100);
 }
 
 #[test]
@@ -165,7 +163,7 @@ fn test_cancel_stream_and_non_cancellable() {
 }
 
 #[test]
-fn test_batch_streams_atomic_funding_and_claims() {
+fn test_batch_streams_atomic_funding_and_pagination() {
     let f = setup_fixture();
     let rec2 = Address::generate(&f.env);
     let rec3 = Address::generate(&f.env);
@@ -203,6 +201,13 @@ fn test_batch_streams_atomic_funding_and_claims() {
     assert_eq!(ids.len(), 3);
     assert_eq!(f.token.balance(&f.employer), start_bal - 6_000_000_000);
 
+    // Test O(1) paginated employer index
+    assert_eq!(f.client.get_employer_agreements(&f.employer).len(), 3);
+    let page = f.client.get_employer_agreements_page(&f.employer, &1, &2);
+    assert_eq!(page.len(), 2);
+    assert_eq!(page.get(0).unwrap(), ids.get(1).unwrap());
+    assert_eq!(page.get(1).unwrap(), ids.get(2).unwrap());
+
     f.env.ledger().set_timestamp(2_000);
     f.client.claim_stream(&ids.get(0).unwrap());
     f.client.claim_stream(&ids.get(1).unwrap());
@@ -211,11 +216,10 @@ fn test_batch_streams_atomic_funding_and_claims() {
     assert_eq!(f.token.balance(&f.recipient), 995_000_000);
     assert_eq!(f.token.balance(&rec2), 1_990_000_000);
     assert_eq!(f.token.balance(&rec3), 2_985_000_000);
-    assert_eq!(f.client.get_employer_agreements(&f.employer).len(), 3);
 }
 
 #[test]
-fn test_milestone_escrow_lifecycle() {
+fn test_milestone_escrow_lifecycle_and_arbiter_index() {
     let f = setup_fixture();
 
     let milestones = vec![
@@ -237,6 +241,11 @@ fn test_milestone_escrow_lifecycle() {
         &f.token_id,
         &milestones,
     );
+
+    // Arbiter index tracks assigned milestone escrows
+    let arbiter_ids = f.client.get_arbiter_agreements(&f.arbiter);
+    assert_eq!(arbiter_ids.len(), 1);
+    assert_eq!(arbiter_ids.get(0).unwrap(), id);
 
     f.client.submit_milestone(&id, &0);
     let ag_after_sub = f.client.get_agreement(&id);
@@ -295,6 +304,117 @@ fn test_dispute_and_arbiter_split_resolution() {
 }
 
 #[test]
+fn test_dispute_timeout_recovery() {
+    let f = setup_fixture();
+    let start_employer = f.token.balance(&f.employer);
+
+    let milestones = vec![
+        &f.env,
+        MilestoneInput {
+            description: String::from_str(&f.env, "Audit"),
+            amount: 5_000_000_000,
+        },
+    ];
+
+    let id = f.client.create_milestone_escrow(
+        &f.employer,
+        &f.recipient,
+        &f.arbiter,
+        &f.token_id,
+        &milestones,
+    );
+
+    f.client.raise_dispute(&id, &0, &f.recipient);
+
+    // Premature reclaim before 14-day timeout fails
+    f.env.ledger().set_timestamp(1_000 + DISPUTE_TIMEOUT_SECS - 1);
+    assert_eq!(
+        f.client.try_cancel_expired_dispute(&id, &0),
+        Err(Ok(PayRailError::DisputeNotTimedOut))
+    );
+
+    // After 14-day timeout, employer reclaims 100% of disputed milestone
+    f.env.ledger().set_timestamp(1_000 + DISPUTE_TIMEOUT_SECS);
+    let refunded = f.client.cancel_expired_dispute(&id, &0);
+    assert_eq!(refunded, 5_000_000_000);
+    assert_eq!(f.token.balance(&f.employer), start_employer);
+
+    let ag = f.client.get_agreement(&id);
+    assert_eq!(ag.status, AgreementStatus::Completed);
+    assert_eq!(ag.milestones.get(0).unwrap().status, MilestoneStatus::Resolved);
+}
+
+#[test]
+fn test_pause_admin_transfer_and_overflow_protection() {
+    let f = setup_fixture();
+
+    // Create an active stream before pausing
+    let id = f.client.create_stream(
+        &f.employer,
+        &f.recipient,
+        &f.token_id,
+        &1_000_000_000,
+        &1_000,
+        &1_000,
+        &2_000,
+        &true,
+    );
+
+    // Pause blocks new creations, but existing claims still work
+    f.client.set_paused(&true);
+    assert!(f.client.get_protocol_config().paused);
+    assert_eq!(
+        f.client.try_create_stream(
+            &f.employer,
+            &f.recipient,
+            &f.token_id,
+            &1_000_000_000,
+            &1_000,
+            &1_000,
+            &2_000,
+            &true,
+        ),
+        Err(Ok(PayRailError::ContractPaused))
+    );
+
+    f.env.ledger().set_timestamp(2_000);
+    assert!(f.client.claim_stream(&id) > 0);
+
+    // Unpause restores creation
+    f.client.set_paused(&false);
+
+    // Overflow check in batch streams
+    let overflow_items = vec![
+        &f.env,
+        BatchStreamItem {
+            recipient: f.recipient.clone(),
+            total_amount: i128::MAX,
+            start_time: 2_000,
+            cliff_time: 2_000,
+            end_time: 3_000,
+            cancellable: true,
+        },
+        BatchStreamItem {
+            recipient: f.recipient.clone(),
+            total_amount: 1,
+            start_time: 2_000,
+            cliff_time: 2_000,
+            end_time: 3_000,
+            cancellable: true,
+        },
+    ];
+    assert_eq!(
+        f.client.try_create_batch_streams(&f.employer, &f.token_id, &overflow_items),
+        Err(Ok(PayRailError::Overflow))
+    );
+
+    // Admin transfer
+    let new_admin = Address::generate(&f.env);
+    f.client.transfer_admin(&new_admin);
+    assert_eq!(f.client.get_protocol_config().admin, new_admin);
+}
+
+#[test]
 fn test_unauthorized_and_invalid_states() {
     let f = setup_fixture();
     let outsider = Address::generate(&f.env);
@@ -319,11 +439,10 @@ fn test_unauthorized_and_invalid_states() {
 
     // Verify auth enforcement when mock_all_auths is disabled
     let env_strict = Env::default();
-    let cid = env_strict.register(PayRailEscrowContract, ());
-    let strict_client = PayRailEscrowContractClient::new(&env_strict, &cid);
     let admin = Address::generate(&env_strict);
     let fc = Address::generate(&env_strict);
-    strict_client.initialize(&admin, &fc, &50);
+    let cid = env_strict.register(PayRailEscrowContract, (&admin, &fc, &50u32));
+    let strict_client = PayRailEscrowContractClient::new(&env_strict, &cid);
 
     let auth_err = strict_client.try_update_fee(&fc, &100);
     assert!(auth_err.is_err());

@@ -2,6 +2,11 @@ use soroban_sdk::{Address, Env, Vec};
 
 use crate::types::{Agreement, DataKey, PayRailError, ProtocolConfig};
 
+pub const ROLE_EMPLOYER: u32 = 0;
+pub const ROLE_RECIPIENT: u32 = 1;
+pub const ROLE_ARBITER: u32 = 2;
+
+const DEFAULT_LIST_LIMIT: u32 = 100;
 const INSTANCE_TTL_THRESHOLD: u32 = 100_000;
 const INSTANCE_TTL_EXTEND: u32 = 518_400; // ~30 days at 5s/ledger
 const PERSISTENT_TTL_THRESHOLD: u32 = 100_000;
@@ -11,10 +16,6 @@ pub fn bump_instance(env: &Env) {
     env.storage()
         .instance()
         .extend_ttl(INSTANCE_TTL_THRESHOLD, INSTANCE_TTL_EXTEND);
-}
-
-pub fn has_config(env: &Env) -> bool {
-    env.storage().instance().has(&DataKey::Config)
 }
 
 pub fn read_config(env: &Env) -> Result<ProtocolConfig, PayRailError> {
@@ -66,31 +67,56 @@ pub fn write_agreement(env: &Env, agreement: &Agreement) {
         .extend_ttl(&key, PERSISTENT_TTL_THRESHOLD, PERSISTENT_TTL_EXTEND);
 }
 
-pub fn read_address_agreements(env: &Env, key: &DataKey) -> Vec<u64> {
-    if let Some(ids) = env.storage().persistent().get::<DataKey, Vec<u64>>(key) {
-        env.storage()
-            .persistent()
-            .extend_ttl(key, PERSISTENT_TTL_THRESHOLD, PERSISTENT_TTL_EXTEND);
-        ids
-    } else {
-        Vec::new(env)
-    }
+pub fn append_party_index(env: &Env, party: &Address, role: u32, agreement_id: u64) {
+    let count_key = DataKey::PartyCount(party.clone(), role);
+    let count: u64 = env.storage().persistent().get(&count_key).unwrap_or(0);
+
+    let item_key = DataKey::PartyAgreement(party.clone(), role, count);
+    env.storage().persistent().set(&item_key, &agreement_id);
+    env.storage()
+        .persistent()
+        .extend_ttl(&item_key, PERSISTENT_TTL_THRESHOLD, PERSISTENT_TTL_EXTEND);
+
+    env.storage().persistent().set(&count_key, &(count + 1));
+    env.storage()
+        .persistent()
+        .extend_ttl(&count_key, PERSISTENT_TTL_THRESHOLD, PERSISTENT_TTL_EXTEND);
 }
 
-pub fn append_party_indexes(env: &Env, employer: &Address, recipient: &Address, id: u64) {
-    let emp_key = DataKey::EmployerAgreements(employer.clone());
-    let mut emp_ids = read_address_agreements(env, &emp_key);
-    emp_ids.push_back(id);
-    env.storage().persistent().set(&emp_key, &emp_ids);
-    env.storage()
-        .persistent()
-        .extend_ttl(&emp_key, PERSISTENT_TTL_THRESHOLD, PERSISTENT_TTL_EXTEND);
+pub fn read_party_agreements_page(
+    env: &Env,
+    party: &Address,
+    role: u32,
+    offset: u32,
+    limit: u32,
+) -> Vec<u64> {
+    let count_key = DataKey::PartyCount(party.clone(), role);
+    let count: u64 = env.storage().persistent().get(&count_key).unwrap_or(0);
+    if count > 0 {
+        env.storage()
+            .persistent()
+            .extend_ttl(&count_key, PERSISTENT_TTL_THRESHOLD, PERSISTENT_TTL_EXTEND);
+    }
 
-    let rec_key = DataKey::RecipientAgreements(recipient.clone());
-    let mut rec_ids = read_address_agreements(env, &rec_key);
-    rec_ids.push_back(id);
-    env.storage().persistent().set(&rec_key, &rec_ids);
-    env.storage()
-        .persistent()
-        .extend_ttl(&rec_key, PERSISTENT_TTL_THRESHOLD, PERSISTENT_TTL_EXTEND);
+    let mut out = Vec::new(env);
+    let start = offset as u64;
+    if start >= count || limit == 0 {
+        return out;
+    }
+
+    let end = start.saturating_add(limit as u64).min(count);
+    for idx in start..end {
+        let item_key = DataKey::PartyAgreement(party.clone(), role, idx);
+        if let Some(id) = env.storage().persistent().get::<DataKey, u64>(&item_key) {
+            env.storage()
+                .persistent()
+                .extend_ttl(&item_key, PERSISTENT_TTL_THRESHOLD, PERSISTENT_TTL_EXTEND);
+            out.push_back(id);
+        }
+    }
+    out
+}
+
+pub fn read_party_agreements(env: &Env, party: &Address, role: u32) -> Vec<u64> {
+    read_party_agreements_page(env, party, role, 0, DEFAULT_LIST_LIMIT)
 }

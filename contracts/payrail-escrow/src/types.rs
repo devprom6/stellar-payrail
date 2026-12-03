@@ -2,6 +2,7 @@ use soroban_sdk::{contracterror, contracttype, Address, String, Vec};
 
 pub const MAX_FEE_BPS: u32 = 500; // 5.00%
 pub const BPS_DENOMINATOR: i128 = 10_000;
+pub const DISPUTE_TIMEOUT_SECS: u64 = 14 * 86_400; // 14 days
 
 #[contracterror]
 #[derive(Copy, Clone, Debug, Eq, PartialEq, PartialOrd, Ord)]
@@ -22,6 +23,9 @@ pub enum PayRailError {
     InvalidMilestoneStatus = 13,
     EmptyBatch = 14,
     InvalidSplitBps = 15,
+    Overflow = 16,
+    ContractPaused = 17,
+    DisputeNotTimedOut = 18,
 }
 
 #[contracttype]
@@ -30,6 +34,7 @@ pub struct ProtocolConfig {
     pub admin: Address,
     pub fee_collector: Address,
     pub fee_bps: u32,
+    pub paused: bool,
 }
 
 #[contracttype]
@@ -63,6 +68,7 @@ pub struct Milestone {
     pub description: String,
     pub amount: i128,
     pub status: MilestoneStatus,
+    pub disputed_at: u64,
 }
 
 #[contracttype]
@@ -109,6 +115,6 @@ pub enum DataKey {
     Config,
     AgreementCount,
     Agreement(u64),
-    EmployerAgreements(Address),
-    RecipientAgreements(Address),
+    PartyCount(Address, u32),
+    PartyAgreement(Address, u32, u64),
 }

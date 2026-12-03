@@ -24,23 +24,16 @@ if [[ ! -f "$WASM_PATH" ]]; then
   WASM_PATH="target/wasm32-unknown-unknown/release/payrail_escrow.wasm"
 fi
 
-echo "3. Deploying contract to Stellar Testnet..."
+echo "3. Deploying and initializing PayRailEscrowContract (fee=${FEE_BPS} bps)..."
 CONTRACT_ID=$(stellar contract deploy \
   --wasm "$WASM_PATH" \
   --source "$IDENTITY" \
-  --network testnet)
-echo "   Deployed Contract ID: $CONTRACT_ID"
-
-echo "4. Initializing PayRailEscrowContract (fee=${FEE_BPS} bps)..."
-stellar contract invoke \
-  --id "$CONTRACT_ID" \
-  --source "$IDENTITY" \
   --network testnet \
   -- \
-  initialize \
   --admin "$ADMIN_ADDR" \
   --fee_collector "$ADMIN_ADDR" \
-  --fee_bps "$FEE_BPS"
+  --fee_bps "$FEE_BPS")
+echo "   Deployed & Initialized Contract ID: $CONTRACT_ID"
 
 ENV_FILE="$ROOT_DIR/apps/web/.env"
 cat > "$ENV_FILE" <<EOF
