@@ -1,22 +1,30 @@
 import { useState } from "react";
 import { Plus, Trash2, X } from "lucide-react";
-import { CORRIDOR_PRESETS, toStroops } from "@payrail/sdk";
+import {
+  CORRIDOR_PRESETS,
+  isValidStellarAddress,
+  toStroops,
+} from "@payrail/sdk";
 import type { PayRailAgreementItem } from "../lib/demo-data";
-import { DEMO_USDC_CONTRACT } from "../lib/demo-data";
+import { TOKEN_PRESETS } from "../lib/payrail";
 import { SANDBOX_PERSONAS } from "../lib/wallet";
 
 interface CreateAgreementModalProps {
   open: boolean;
+  walletMode: "sandbox" | "freighter";
   employerAddress: string;
   nextId: bigint;
+  busy?: boolean;
   onClose: () => void;
-  onCreate: (item: PayRailAgreementItem) => void;
+  onCreate: (item: PayRailAgreementItem) => Promise<void> | void;
 }
 
 export function CreateAgreementModal({
   open,
+  walletMode,
   employerAddress,
   nextId,
+  busy = false,
   onClose,
   onCreate,
 }: CreateAgreementModalProps) {
@@ -24,9 +32,14 @@ export function CreateAgreementModal({
   const [title, setTitle] = useState("Q1 Cross-Border Engineering Retainer");
   const [recipientName, setRecipientName] = useState("Amara Nwosu (Abuja, NG)");
   const [recipientAddr, setRecipientAddr] = useState(
-    SANDBOX_PERSONAS.recipient.address
+    walletMode === "freighter" ? "" : SANDBOX_PERSONAS.recipient.address
   );
-  const [arbiterAddr, setArbiterAddr] = useState(SANDBOX_PERSONAS.arbiter.address);
+  const [arbiterAddr, setArbiterAddr] = useState(
+    walletMode === "freighter" ? "" : SANDBOX_PERSONAS.arbiter.address
+  );
+  const [tokenContract, setTokenContract] = useState(
+    TOKEN_PRESETS[0].contractId
+  );
   const [corridorId, setCorridorId] = useState(CORRIDOR_PRESETS[1].id);
   const [streamAmount, setStreamAmount] = useState("3000");
   const [durationDays, setDurationDays] = useState("30");
@@ -36,29 +49,56 @@ export function CreateAgreementModal({
     { description: "Phase 1 Specification", amount: "1500" },
     { description: "Production Delivery", amount: "2500" },
   ]);
+  const [error, setError] = useState<string | null>(null);
 
   if (!open) return null;
 
   const corridor =
     CORRIDOR_PRESETS.find((c) => c.id === corridorId) ?? CORRIDOR_PRESETS[0];
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    setError(null);
+
+    const trimmedRec = recipientAddr.trim();
+    const trimmedArb = arbiterAddr.trim();
+    const trimmedToken = tokenContract.trim();
+
+    if (walletMode === "freighter") {
+      if (!isValidStellarAddress(trimmedRec)) {
+        setError("Enter a valid Stellar recipient address (G... or C...).");
+        return;
+      }
+      if (!isValidStellarAddress(trimmedToken)) {
+        setError("Enter a valid Stellar Asset Contract (C...) address.");
+        return;
+      }
+      if (kind === "Milestone" && !isValidStellarAddress(trimmedArb)) {
+        setError("Enter a valid Stellar arbiter address (G... or C...).");
+        return;
+      }
+    }
+
     const now = Math.floor(Date.now() / 1000);
 
     if (kind === "Stream") {
-      const total = toStroops(streamAmount || "0");
+      const amountNum = Number(streamAmount);
+      if (!Number.isFinite(amountNum) || amountNum <= 0) {
+        setError("Stream amount must be greater than zero.");
+        return;
+      }
+      const total = toStroops(streamAmount);
       const durSec = Math.max(1, Number(durationDays || "30")) * 86400;
       const cliffSec = Math.max(0, Number(cliffDays || "0")) * 86400;
-      onCreate({
+      await onCreate({
         agreement: {
           id: nextId,
           kind: "Stream",
           status: "Active",
           employer: employerAddress,
-          recipient: recipientAddr,
+          recipient: trimmedRec || SANDBOX_PERSONAS.recipient.address,
           arbiter: null,
-          token: DEMO_USDC_CONTRACT,
+          token: trimmedToken,
           totalAmount: total,
           claimedAmount: 0n,
           startTime: now,
@@ -83,18 +123,23 @@ export function CreateAgreementModal({
           description: m.description.trim(),
           amount: toStroops(m.amount),
           status: "Pending" as const,
+          disputedAt: 0,
         }));
+      if (parsedMs.length === 0) {
+        setError("Add at least one milestone with a positive amount.");
+        return;
+      }
       const total = parsedMs.reduce((acc, m) => acc + m.amount, 0n);
 
-      onCreate({
+      await onCreate({
         agreement: {
           id: nextId,
           kind: "Milestone",
           status: "Active",
           employer: employerAddress,
-          recipient: recipientAddr,
-          arbiter: arbiterAddr,
-          token: DEMO_USDC_CONTRACT,
+          recipient: trimmedRec || SANDBOX_PERSONAS.recipient.address,
+          arbiter: trimmedArb || SANDBOX_PERSONAS.arbiter.address,
+          token: trimmedToken,
           totalAmount: total,
           claimedAmount: 0n,
           startTime: 0,
@@ -192,28 +237,71 @@ export function CreateAgreementModal({
             </div>
           </div>
 
-          <div>
-            <label className="block text-xs font-medium text-slate-300">
-              Recipient Stellar Address
-            </label>
-            <input
-              required
-              value={recipientAddr}
-              onChange={(e) => setRecipientAddr(e.target.value)}
-              className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-white focus:border-cyan-500 focus:outline-none"
-            />
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div>
+              <label className="block text-xs font-medium text-slate-300">
+                Recipient Stellar Address
+              </label>
+              <input
+                required
+                placeholder="G..."
+                value={recipientAddr}
+                onChange={(e) => setRecipientAddr(e.target.value)}
+                className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-white focus:border-cyan-500 focus:outline-none"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-300">
+                Escrow Token (SAC)
+              </label>
+              <select
+                value={
+                  TOKEN_PRESETS.some((p) => p.contractId === tokenContract)
+                    ? tokenContract
+                    : "custom"
+                }
+                onChange={(e) => {
+                  if (e.target.value !== "custom") {
+                    setTokenContract(e.target.value);
+                  }
+                }}
+                className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white focus:border-cyan-500 focus:outline-none"
+              >
+                {TOKEN_PRESETS.map((t) => (
+                  <option key={t.contractId} value={t.contractId}>
+                    {t.label}
+                  </option>
+                ))}
+                <option value="custom">Custom SAC Address</option>
+              </select>
+            </div>
           </div>
+
+          {!TOKEN_PRESETS.some((p) => p.contractId === tokenContract) && (
+            <div>
+              <label className="block text-xs font-medium text-slate-300">
+                Custom Token SAC Contract ID
+              </label>
+              <input
+                required
+                placeholder="C..."
+                value={tokenContract}
+                onChange={(e) => setTokenContract(e.target.value)}
+                className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-white focus:border-cyan-500 focus:outline-none"
+              />
+            </div>
+          )}
 
           {kind === "Stream" ? (
             <div className="space-y-3 rounded-xl border border-slate-800 bg-slate-950/60 p-4">
               <div className="grid gap-3 sm:grid-cols-3">
                 <div>
                   <label className="block text-xs text-slate-400">
-                    Total USDC
+                    Total Amount
                   </label>
                   <input
                     type="number"
-                    min="1"
+                    min="0.01"
                     step="0.01"
                     value={streamAmount}
                     onChange={(e) => setStreamAmount(e.target.value)}
@@ -263,6 +351,7 @@ export function CreateAgreementModal({
                 </label>
                 <input
                   required
+                  placeholder="G..."
                   value={arbiterAddr}
                   onChange={(e) => setArbiterAddr(e.target.value)}
                   className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 font-mono text-xs text-white"
@@ -328,6 +417,12 @@ export function CreateAgreementModal({
             </div>
           )}
 
+          {error && (
+            <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
+              {error}
+            </div>
+          )}
+
           <div className="flex justify-end gap-2 pt-2">
             <button
               type="button"
@@ -338,9 +433,10 @@ export function CreateAgreementModal({
             </button>
             <button
               type="submit"
-              className="rounded-lg bg-cyan-500 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-cyan-400"
+              disabled={busy}
+              className="rounded-lg bg-cyan-500 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-cyan-400 disabled:opacity-50"
             >
-              Fund & Deploy on Soroban
+              {busy ? "Signing & Submitting..." : "Fund & Deploy on Soroban"}
             </button>
           </div>
         </form>

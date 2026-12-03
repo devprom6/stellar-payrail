@@ -1,10 +1,18 @@
-import { ShieldCheck, Wallet, Layers, Sparkles } from "lucide-react";
+import {
+  RefreshCw,
+  ShieldCheck,
+  Wallet,
+  Layers,
+  Sparkles,
+} from "lucide-react";
 import type { SandboxRole, WalletState } from "../lib/wallet";
 import { SANDBOX_PERSONAS, shortenAddress } from "../lib/wallet";
 
 interface NavbarProps {
   wallet: WalletState;
   contractId: string;
+  syncing?: boolean;
+  onSyncChain?: () => void;
   onRoleChange: (role: SandboxRole) => void;
   onConnectFreighter: () => void;
   onSwitchToSandbox: () => void;
@@ -13,6 +21,8 @@ interface NavbarProps {
 export function Navbar({
   wallet,
   contractId,
+  syncing = false,
+  onSyncChain,
   onRoleChange,
   onConnectFreighter,
   onSwitchToSandbox,
@@ -65,6 +75,17 @@ export function Navbar({
 
           {wallet.mode === "freighter" ? (
             <div className="flex items-center gap-2">
+              {onSyncChain && (
+                <button
+                  type="button"
+                  disabled={syncing}
+                  onClick={onSyncChain}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-500/30 bg-cyan-500/10 px-2.5 py-1.5 text-xs font-medium text-cyan-300 hover:bg-cyan-500/20 disabled:opacity-50"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${syncing ? "animate-spin" : ""}`} />
+                  Sync
+                </button>
+              )}
               <span className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-1.5 text-xs font-medium text-emerald-300">
                 <ShieldCheck className="h-3.5 w-3.5" />
                 {shortenAddress(wallet.address)}

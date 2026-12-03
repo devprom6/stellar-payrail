@@ -1,8 +1,12 @@
 import { useState } from "react";
 import { Plus, Trash2, Upload, Zap } from "lucide-react";
-import { CORRIDOR_PRESETS, toStroops } from "@payrail/sdk";
+import {
+  CORRIDOR_PRESETS,
+  isValidStellarAddress,
+  toStroops,
+} from "@payrail/sdk";
 import type { PayRailAgreementItem } from "../lib/demo-data";
-import { DEMO_USDC_CONTRACT } from "../lib/demo-data";
+import { TOKEN_PRESETS } from "../lib/payrail";
 import { SANDBOX_PERSONAS } from "../lib/wallet";
 
 interface BatchRow {
@@ -14,16 +18,23 @@ interface BatchRow {
 }
 
 interface BatchPayrollPanelProps {
+  walletMode: "sandbox" | "freighter";
   employerAddress: string;
   nextIdStart: bigint;
-  onExecuteBatch: (items: PayRailAgreementItem[]) => void;
+  busy?: boolean;
+  onExecuteBatch: (items: PayRailAgreementItem[]) => Promise<void> | void;
 }
 
 export function BatchPayrollPanel({
+  walletMode,
   employerAddress,
   nextIdStart,
+  busy = false,
   onExecuteBatch,
 }: BatchPayrollPanelProps) {
+  const [tokenContract, setTokenContract] = useState(
+    TOKEN_PRESETS[0].contractId
+  );
   const [rows, setRows] = useState<BatchRow[]>([
     {
       name: "Kofi Mensah (Accra, GH)",
@@ -51,6 +62,7 @@ export function BatchPayrollPanel({
   const [csvText, setCsvText] = useState(
     "Ana Lopez (Madrid, ES),GDCONTRACTOR4PAYRAILSTELLARTESTNETACCOUNT000000000005,2200,30"
   );
+  const [error, setError] = useState<string | null>(null);
 
   const totalUsdc = rows.reduce((sum, r) => sum + (parseFloat(r.amount) || 0), 0);
 
@@ -78,46 +90,63 @@ export function BatchPayrollPanel({
     }
   };
 
-  const handleRunBatch = () => {
-    const now = Math.floor(Date.now() / 1000);
-    const items: PayRailAgreementItem[] = rows
-      .filter((r) => parseFloat(r.amount) > 0 && r.recipient.trim())
-      .map((r, idx) => {
-        const corridor =
-          CORRIDOR_PRESETS.find((c) => c.id === r.corridorId) ??
-          CORRIDOR_PRESETS[0];
-        const durSec = Math.max(1, Number(r.days || "30")) * 86400;
-        return {
-          agreement: {
-            id: nextIdStart + BigInt(idx),
-            kind: "Stream",
-            status: "Active",
-            employer: employerAddress,
-            recipient: r.recipient.trim(),
-            arbiter: null,
-            token: DEMO_USDC_CONTRACT,
-            totalAmount: toStroops(r.amount),
-            claimedAmount: 0n,
-            startTime: now,
-            cliffTime: now,
-            endTime: now + durSec,
-            cancellable: true,
-            milestones: [],
-            createdAt: now,
-          },
-          meta: {
-            title: `Batch Payroll — ${r.name.split("(")[0].trim()}`,
-            recipientName: r.name,
-            corridor: `${corridor.sourceCode} → ${corridor.destinationCode}`,
-            destinationCode: corridor.destinationCurrency,
-            indicativeRate: corridor.indicativeRate,
-          },
-        };
-      });
-
-    if (items.length > 0) {
-      onExecuteBatch(items);
+  const handleRunBatch = async () => {
+    setError(null);
+    const validRows = rows.filter(
+      (r) => parseFloat(r.amount) > 0 && r.recipient.trim()
+    );
+    if (validRows.length === 0) {
+      setError("Add at least one recipient with a positive amount.");
+      return;
     }
+
+    if (walletMode === "freighter") {
+      const invalidRow = validRows.find(
+        (r) => !isValidStellarAddress(r.recipient)
+      );
+      if (invalidRow) {
+        setError(
+          `Invalid Stellar address for ${invalidRow.name}. Replace demo addresses with real G... Testnet addresses.`
+        );
+        return;
+      }
+    }
+
+    const now = Math.floor(Date.now() / 1000);
+    const items: PayRailAgreementItem[] = validRows.map((r, idx) => {
+      const corridor =
+        CORRIDOR_PRESETS.find((c) => c.id === r.corridorId) ??
+        CORRIDOR_PRESETS[0];
+      const durSec = Math.max(1, Number(r.days || "30")) * 86400;
+      return {
+        agreement: {
+          id: nextIdStart + BigInt(idx),
+          kind: "Stream",
+          status: "Active",
+          employer: employerAddress,
+          recipient: r.recipient.trim(),
+          arbiter: null,
+          token: tokenContract,
+          totalAmount: toStroops(r.amount),
+          claimedAmount: 0n,
+          startTime: now,
+          cliffTime: now,
+          endTime: now + durSec,
+          cancellable: true,
+          milestones: [],
+          createdAt: now,
+        },
+        meta: {
+          title: `Batch Payroll — ${r.name.split("(")[0].trim()}`,
+          recipientName: r.name,
+          corridor: `${corridor.sourceCode} → ${corridor.destinationCode}`,
+          destinationCode: corridor.destinationCurrency,
+          indicativeRate: corridor.indicativeRate,
+        },
+      };
+    });
+
+    await onExecuteBatch(items);
   };
 
   return (
@@ -134,7 +163,18 @@ export function BatchPayrollPanel({
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            value={tokenContract}
+            onChange={(e) => setTokenContract(e.target.value)}
+            className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-200"
+          >
+            {TOKEN_PRESETS.map((t) => (
+              <option key={t.contractId} value={t.contractId}>
+                {t.label}
+              </option>
+            ))}
+          </select>
           <button
             type="button"
             onClick={() => setCsvOpen((v) => !v)}
@@ -150,7 +190,10 @@ export function BatchPayrollPanel({
                 ...prev,
                 {
                   name: "New Contractor",
-                  recipient: SANDBOX_PERSONAS.recipient.address,
+                  recipient:
+                    walletMode === "freighter"
+                      ? ""
+                      : SANDBOX_PERSONAS.recipient.address,
                   amount: "1000",
                   days: "30",
                   corridorId: "usdc-eurc",
@@ -193,7 +236,7 @@ export function BatchPayrollPanel({
               <th className="pb-2 font-medium">Contractor</th>
               <th className="pb-2 font-medium">Stellar Address</th>
               <th className="pb-2 font-medium">Corridor</th>
-              <th className="pb-2 font-medium">USDC</th>
+              <th className="pb-2 font-medium">Amount</th>
               <th className="pb-2 font-medium">Days</th>
               <th className="pb-2" />
             </tr>
@@ -214,6 +257,7 @@ export function BatchPayrollPanel({
                 </td>
                 <td className="py-2 pr-2">
                   <input
+                    placeholder="G..."
                     value={row.recipient}
                     onChange={(e) => {
                       const next = [...rows];
@@ -285,11 +329,18 @@ export function BatchPayrollPanel({
         </table>
       </div>
 
+      {error && (
+        <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
+          {error}
+        </div>
+      )}
+
       <div className="flex flex-wrap items-center justify-between gap-4 border-t border-slate-800 pt-4">
         <div className="text-sm text-slate-300">
           Batch Total:{" "}
           <span className="font-bold text-white">
-            {totalUsdc.toLocaleString(undefined, { maximumFractionDigits: 2 })} USDC
+            {totalUsdc.toLocaleString(undefined, { maximumFractionDigits: 2 })}{" "}
+            USDC
           </span>{" "}
           <span className="text-xs text-slate-500">
             ({rows.length} streams · 1 atomic SAC transfer)
@@ -298,11 +349,12 @@ export function BatchPayrollPanel({
 
         <button
           type="button"
+          disabled={busy}
           onClick={handleRunBatch}
-          className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-cyan-500 to-emerald-500 px-4 py-2 text-xs font-bold text-slate-950 shadow-lg shadow-cyan-500/20 transition hover:opacity-95"
+          className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-cyan-500 to-emerald-500 px-4 py-2 text-xs font-bold text-slate-950 shadow-lg shadow-cyan-500/20 transition hover:opacity-95 disabled:opacity-50"
         >
           <Zap className="h-4 w-4" />
-          Execute Batch Payroll
+          {busy ? "Signing & Submitting..." : "Execute Batch Payroll"}
         </button>
       </div>
     </section>

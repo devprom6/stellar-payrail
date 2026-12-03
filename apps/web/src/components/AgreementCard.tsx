@@ -5,24 +5,36 @@ import {
   Check,
   Clock,
   Gavel,
+  RotateCcw,
   Send,
   XCircle,
 } from "lucide-react";
-import { computeVestedAmount, fromStroops } from "@payrail/sdk";
+import {
+  computeProtocolFee,
+  computeVestedAmount,
+  fromStroops,
+} from "@payrail/sdk";
 import type { PayRailAgreementItem } from "../lib/demo-data";
 import type { SandboxRole } from "../lib/wallet";
 import { shortenAddress } from "../lib/wallet";
 
+const DISPUTE_TIMEOUT_SECS = 14 * 86_400;
+
 interface AgreementCardProps {
   item: PayRailAgreementItem;
   nowSec: number;
+  walletMode: "sandbox" | "freighter";
+  walletAddress: string;
   activeRole: SandboxRole;
+  feeBps: number;
+  busy?: boolean;
   onClaimStream: (id: bigint) => void;
   onCancelStream: (id: bigint) => void;
   onSubmitMilestone: (id: bigint, index: number) => void;
   onApproveMilestone: (id: bigint, index: number) => void;
   onRaiseDispute: (id: bigint, index: number) => void;
   onResolveDispute: (id: bigint, index: number, recipientBps: number) => void;
+  onCancelExpiredDispute: (id: bigint, index: number) => void;
 }
 
 const STATUS_STYLES: Record<string, string> = {
@@ -42,16 +54,34 @@ const MILESTONE_BADGE: Record<string, string> = {
 export function AgreementCard({
   item,
   nowSec,
+  walletMode,
+  walletAddress,
   activeRole,
+  feeBps,
+  busy = false,
   onClaimStream,
   onCancelStream,
   onSubmitMilestone,
   onApproveMilestone,
   onRaiseDispute,
   onResolveDispute,
+  onCancelExpiredDispute,
 }: AgreementCardProps) {
   const { agreement, meta } = item;
   const [splitPct, setSplitPct] = useState<number>(70);
+
+  const isEmployer =
+    walletMode === "freighter"
+      ? walletAddress === agreement.employer
+      : activeRole === "employer";
+  const isRecipient =
+    walletMode === "freighter"
+      ? walletAddress === agreement.recipient
+      : activeRole === "recipient";
+  const isArbiter =
+    walletMode === "freighter"
+      ? Boolean(agreement.arbiter && walletAddress === agreement.arbiter)
+      : activeRole === "arbiter";
 
   const totalNum = Number(fromStroops(agreement.totalAmount));
   const claimedNum = Number(fromStroops(agreement.claimedAmount));
@@ -73,6 +103,8 @@ export function AgreementCard({
         ? vested - agreement.claimedAmount
         : 0n
       : 0n;
+
+  const { net: netClaimable } = computeProtocolFee(claimable, feeBps);
 
   const progressPct =
     agreement.totalAmount > 0n
@@ -114,7 +146,10 @@ export function AgreementCard({
             {totalNum.toLocaleString()} USDC
           </div>
           <div className="text-xs text-slate-400">
-            ≈ {(totalNum * meta.indicativeRate).toLocaleString(undefined, { maximumFractionDigits: 2 })}{" "}
+            ≈{" "}
+            {(totalNum * meta.indicativeRate).toLocaleString(undefined, {
+              maximumFractionDigits: 2,
+            })}{" "}
             {meta.destinationCode}
           </div>
         </div>
@@ -142,18 +177,18 @@ export function AgreementCard({
           <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
             <div>
               <div className="text-[11px] uppercase tracking-wider text-slate-500">
-                Available to Claim Now
+                Net Claimable (after {(feeBps / 100).toFixed(2)}% fee)
               </div>
               <div className="font-mono text-base font-semibold text-emerald-400">
-                {Number(fromStroops(claimable)).toFixed(4)} USDC
+                {Number(fromStroops(netClaimable)).toFixed(4)} USDC
               </div>
             </div>
 
             <div className="flex flex-wrap gap-2">
-              {agreement.status === "Active" && (
+              {agreement.status === "Active" && isRecipient && (
                 <button
                   type="button"
-                  disabled={claimable <= 0n || activeRole === "arbiter"}
+                  disabled={busy || claimable <= 0n}
                   onClick={() => onClaimStream(agreement.id)}
                   className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-slate-950 transition hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-40"
                 >
@@ -163,11 +198,12 @@ export function AgreementCard({
               )}
               {agreement.status === "Active" &&
                 agreement.cancellable &&
-                activeRole === "employer" && (
+                isEmployer && (
                   <button
                     type="button"
+                    disabled={busy}
                     onClick={() => onCancelStream(agreement.id)}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-1.5 text-xs font-medium text-rose-300 transition hover:bg-rose-500/20"
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-1.5 text-xs font-medium text-rose-300 transition hover:bg-rose-500/20 disabled:opacity-40"
                   >
                     <XCircle className="h-3.5 w-3.5" />
                     Cancel & Refund Unvested
@@ -180,6 +216,12 @@ export function AgreementCard({
         <div className="mt-4 space-y-2.5">
           {agreement.milestones.map((m, idx) => {
             const mAmount = Number(fromStroops(m.amount));
+            const { net: mNet } = computeProtocolFee(m.amount, feeBps);
+            const disputeExpired =
+              m.status === "Disputed" &&
+              m.disputedAt > 0 &&
+              nowSec >= m.disputedAt + DISPUTE_TIMEOUT_SECS;
+
             return (
               <div
                 key={`${agreement.id}-${idx}`}
@@ -199,16 +241,20 @@ export function AgreementCard({
                     </span>
                   </div>
                   <div className="mt-0.5 font-mono text-xs text-slate-400">
-                    {mAmount.toLocaleString()} USDC
+                    {mAmount.toLocaleString()} USDC{" "}
+                    <span className="text-slate-500">
+                      (net {Number(fromStroops(mNet)).toLocaleString()} USDC)
+                    </span>
                   </div>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
-                  {m.status === "Pending" && activeRole === "recipient" && (
+                  {m.status === "Pending" && isRecipient && (
                     <button
                       type="button"
+                      disabled={busy}
                       onClick={() => onSubmitMilestone(agreement.id, idx)}
-                      className="inline-flex items-center gap-1 rounded-lg bg-cyan-500 px-2.5 py-1 text-xs font-semibold text-slate-950 hover:bg-cyan-400"
+                      className="inline-flex items-center gap-1 rounded-lg bg-cyan-500 px-2.5 py-1 text-xs font-semibold text-slate-950 hover:bg-cyan-400 disabled:opacity-40"
                     >
                       <Send className="h-3 w-3" />
                       Submit Deliverable
@@ -216,11 +262,12 @@ export function AgreementCard({
                   )}
 
                   {(m.status === "Pending" || m.status === "Submitted") &&
-                    activeRole === "employer" && (
+                    isEmployer && (
                       <button
                         type="button"
+                        disabled={busy}
                         onClick={() => onApproveMilestone(agreement.id, idx)}
-                        className="inline-flex items-center gap-1 rounded-lg bg-emerald-500 px-2.5 py-1 text-xs font-semibold text-slate-950 hover:bg-emerald-400"
+                        className="inline-flex items-center gap-1 rounded-lg bg-emerald-500 px-2.5 py-1 text-xs font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-40"
                       >
                         <Check className="h-3 w-3" />
                         Approve & Release
@@ -228,18 +275,19 @@ export function AgreementCard({
                     )}
 
                   {(m.status === "Pending" || m.status === "Submitted") &&
-                    (activeRole === "employer" || activeRole === "recipient") && (
+                    (isEmployer || isRecipient) && (
                       <button
                         type="button"
+                        disabled={busy}
                         onClick={() => onRaiseDispute(agreement.id, idx)}
-                        className="inline-flex items-center gap-1 rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-1 text-xs font-medium text-amber-300 hover:bg-amber-500/20"
+                        className="inline-flex items-center gap-1 rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-1 text-xs font-medium text-amber-300 hover:bg-amber-500/20 disabled:opacity-40"
                       >
                         <AlertTriangle className="h-3 w-3" />
                         Dispute
                       </button>
                     )}
 
-                  {m.status === "Disputed" && activeRole === "arbiter" && (
+                  {m.status === "Disputed" && isArbiter && (
                     <div className="flex flex-wrap items-center gap-2 rounded-lg border border-indigo-500/30 bg-indigo-500/10 px-2.5 py-1.5">
                       <span className="text-[11px] text-indigo-200">
                         Recipient {splitPct}%:
@@ -255,15 +303,28 @@ export function AgreementCard({
                       />
                       <button
                         type="button"
+                        disabled={busy}
                         onClick={() =>
                           onResolveDispute(agreement.id, idx, splitPct * 100)
                         }
-                        className="inline-flex items-center gap-1 rounded-md bg-indigo-500 px-2 py-1 text-[11px] font-semibold text-white hover:bg-indigo-400"
+                        className="inline-flex items-center gap-1 rounded-md bg-indigo-500 px-2 py-1 text-[11px] font-semibold text-white hover:bg-indigo-400 disabled:opacity-40"
                       >
                         <Gavel className="h-3 w-3" />
                         Resolve
                       </button>
                     </div>
+                  )}
+
+                  {disputeExpired && isEmployer && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => onCancelExpiredDispute(agreement.id, idx)}
+                      className="inline-flex items-center gap-1 rounded-lg border border-rose-500/40 bg-rose-500/10 px-2.5 py-1 text-xs font-medium text-rose-300 hover:bg-rose-500/20 disabled:opacity-40"
+                    >
+                      <RotateCcw className="h-3 w-3" />
+                      Reclaim Expired Dispute
+                    </button>
                   )}
                 </div>
               </div>
